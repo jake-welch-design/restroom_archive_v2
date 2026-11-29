@@ -4,6 +4,7 @@ import { useThreeScene } from "~/composables/useThreeScene";
 import type { CameraSnapshot } from "~/composables/useThreeScene";
 import { apiErrorMessage } from "~~/shared/utils/apiError";
 import type { Crop, CropBox } from "~~/shared/utils/crop";
+import type { MeasureUnit } from "./MeasureLayer.vue";
 
 const props = defineProps<{
   modelUrl?: string | null;
@@ -587,6 +588,30 @@ function toggleMeasure() {
   showToast(measureVisible.value ? "Measurements on" : "Measurements off");
 }
 
+// Units for every measurement on screen, edge lengths and floor area alike.
+// Metric unless this visitor switched before: a per-browser preference, so
+// local storage, read after mount and never trusted to be there.
+const MEASURE_UNIT_KEY = "measureUnit";
+const measureUnit = ref<MeasureUnit>("metric");
+onMounted(() => {
+  try {
+    if (localStorage.getItem(MEASURE_UNIT_KEY) === "imperial") {
+      measureUnit.value = "imperial";
+    }
+  } catch {
+    // Storage blocked: stay metric.
+  }
+});
+function toggleMeasureUnit() {
+  measureUnit.value = measureUnit.value === "metric" ? "imperial" : "metric";
+  try {
+    localStorage.setItem(MEASURE_UNIT_KEY, measureUnit.value);
+  } catch {
+    // Storage blocked: the switch still holds for this visit.
+  }
+  showToast(measureUnit.value === "metric" ? "Meters" : "Feet");
+}
+
 function toggleMarkers() {
   markersVisible.value = !markersVisible.value;
   showToast(markersVisible.value ? "Annotations on" : "Annotations off");
@@ -922,7 +947,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         </Transition>
 
         <!-- Space measurement toggle: sits just before annotations counting
-        outward from the menu button, hidden while cropping like annotations. -->
+        outward from the menu button, hidden while cropping like annotations.
+        Turned on, its pill stretches out to the left to hold the unit switch,
+        as the annotation pill holds its add button. -->
         <Transition
           name="ctrl-out"
           @before-leave="pinForLeave"
@@ -932,6 +959,25 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             v-if="props.modelUrl && !cropEditing"
             class="ctrl-group measure-group"
           >
+            <Transition name="unit-grow">
+              <button
+                v-if="measureVisible"
+                class="ctrl-btn ctrl-unit"
+                :title="
+                  measureUnit === 'metric'
+                    ? 'Showing meters · switch to feet'
+                    : 'Showing feet · switch to meters'
+                "
+                :aria-label="
+                  measureUnit === 'metric'
+                    ? 'Units: meters. Switch to feet'
+                    : 'Units: feet. Switch to meters'
+                "
+                @click="toggleMeasureUnit"
+              >
+                {{ measureUnit === "metric" ? "m" : "ft" }}
+              </button>
+            </Transition>
             <button
               class="ctrl-btn ctrl-measure"
               :class="{ active: measureVisible }"
@@ -1197,6 +1243,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
     <MeasureLayer
       :measurement="roomMeasurement"
+      :unit="measureUnit"
       :visible="measureVisible && !loading && !cropEditing"
       :project-segment="projectSegment"
     />
@@ -1327,6 +1374,33 @@ canvas {
 .ctrl-measure:hover {
   background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
+}
+.ctrl-unit {
+  color: #ffffff;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 12px;
+  line-height: 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ctrl-unit:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+/* The unit switch grows out to the left of the measure button, stretching
+   the pill's outline with it. */
+.unit-grow-enter-active,
+.unit-grow-leave-active {
+  transition:
+    width 0.2s ease,
+    margin 0.2s ease,
+    opacity 0.15s ease;
+}
+.unit-grow-enter-from,
+.unit-grow-leave-to {
+  width: 0;
+  margin-right: -2px;
+  opacity: 0;
 }
 .ctrl-add.active,
 .ctrl-crop.active,
@@ -1685,10 +1759,26 @@ canvas {
   /* The annotation pill stands up like the column it is in: toggle on top, add
   button below, and the pill as wide as the round buttons around it (the
   desktop padding, turned on its side). */
-  .annotation-group {
+  .annotation-group,
+  .measure-group {
     flex-direction: column;
     padding: 5px var(--ctrl-group-pad-y, 4px);
     gap: 6px;
+  }
+  /* In the column the unit switch grows upward instead, above the ruler. */
+  .unit-grow-enter-from,
+  .unit-grow-leave-to {
+    width: var(--ctrl-btn-size, 26px);
+    height: 0;
+    margin-right: 0;
+    margin-bottom: -6px;
+  }
+  .unit-grow-enter-active,
+  .unit-grow-leave-active {
+    transition:
+      height 0.2s ease,
+      margin 0.2s ease,
+      opacity 0.15s ease;
   }
   .ctrl-toggle {
     padding: 4px 0 0;

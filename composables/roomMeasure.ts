@@ -23,8 +23,8 @@ export interface MeasureSegment {
   kind: "horizontal" | "vertical";
   start: THREE.Vector3;
   end: THREE.Vector3;
+  /** Length in meters; the overlay formats it in the visitor's units. */
   lengthM: number;
-  label: string;
   /**
    * Unit direction from the edge toward the side its label goes on, in
    * model-local space: out of the room at an inside corner, into the open at
@@ -37,7 +37,7 @@ export interface MeasureSegment {
 export interface RoomMeasurement {
   /** Where edges end, deduplicated, for the corner markers. Model-local. */
   corners: THREE.Vector3[];
-  /** Floor area in square metres. */
+  /** Floor area in square meters. */
   areaM2: number;
   /** Floor area in square feet. */
   areaSqFt: number;
@@ -69,7 +69,7 @@ const PLANE_ANGLE_COS = Math.cos((20 * Math.PI) / 180);
 const SNAP_SIN = Math.sin((4 * Math.PI) / 180);
 /**
  * Smallest surface kept. A window recess's sill or side is around a tenth of a
- * square metre; scan noise and curved fixtures break into smaller pieces.
+ * square meter; scan noise and curved fixtures break into smaller pieces.
  */
 const MIN_PATCH_AREA_M2 = 0.08;
 /**
@@ -89,10 +89,10 @@ const PATCH_CELL_M = 0.05;
 const EDGE_MIN_ANGLE_COS = Math.cos((20 * Math.PI) / 180);
 /**
  * How close each surface must come to the line where their planes cross.
- * Scanned corners are rounded over a few centimetres, so neither surface
- * reaches the true corner.
+ * Scanned corners are rounded, so neither surface reaches the true corner,
+ * and coarser scans (often the bigger rooms) round them over 10 cm or more.
  */
-const EDGE_NEAR_M = 0.08;
+const EDGE_NEAR_M = 0.15;
 const EDGE_BIN_M = 0.04;
 /** Gaps along an edge up to this many bins are bridged (scan holes). */
 const EDGE_GAP_BINS = 3;
@@ -119,6 +119,14 @@ const BRIDGE_LOOK_FROM_M = 0.15;
 const BRIDGE_LOOK_TO_M = 0.6;
 /** Share of a stretch that must have something in front of it. */
 const BRIDGE_HIDDEN_SHARE = 0.6;
+/**
+ * A gap also closes when both surfaces carry on within this distance of the
+ * line across it: the scanner just missed the junction itself (common where
+ * walls meet the floor far from where it stood). A doorway leaves no wall
+ * anywhere near the floor line, so it stays a gap.
+ */
+const BRIDGE_NEARBY_M = 0.6;
+const BRIDGE_NEARBY_SHARE = 0.6;
 /**
  * Surfaces at least this big stand in for the room's walls, floor and
  * ceilings when deciding what is furniture: something in front of one, inside
@@ -158,9 +166,13 @@ export function extractRoomMeasurement(
   const shell = mergeOffsetSurfaces(
     patches.filter((p) => boundsRoom(p, patches, facing)),
   );
-  const edges = findEdges(shell, facing);
+  let edges = findEdges(shell, facing);
+  // Rounded corners scanned as strips of their own go, so the two surfaces on
+  // either side meet in one corner line rather than two either side of it.
+  const unrounded = dropRoundedCorners(shell, edges);
+  if (unrounded.length < shell.length) edges = findEdges(unrounded, facing);
   snapCorners(edges, facing);
-  const kept = edges.filter((e) => e.t1 - e.t0 >= MIN_EDGE_M);
+  const kept = dropDoubledEdges(edges.filter((e) => e.t1 - e.t0 >= MIN_EDGE_M));
 
   if (kept.length === 0) {
     return boxMeasurement(
@@ -548,6 +560,8 @@ interface Patch {
   samples: Float32Array;
   min: THREE.Vector3;
   max: THREE.Vector3;
+  /** Across its narrow direction, in meters. */
+  width: number;
   /**
    * In-plane axes, and the patch's outline in them as u v pairs: the smallest
    * rectangle around it, since walls and floors are rectangles with corners
@@ -636,7 +650,8 @@ function splitIntoPatches(soup: TriangleSoup, planes: Plane[]): Patch[] {
 
     for (const g of groups) {
       if (g.area < MIN_PATCH_AREA_M2) continue;
-      if (patchWidth(g) < MIN_PATCH_WIDTH_M) continue;
+      const width = patchWidth(g);
+      if (width < MIN_PATCH_WIDTH_M) continue;
       const samples = new Float32Array(g.pts);
       const min = new THREE.Vector3(Infinity, Infinity, Infinity);
       const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
@@ -653,6 +668,7 @@ function splitIntoPatches(soup: TriangleSoup, planes: Plane[]): Patch[] {
         n: plane.n.clone(),
         d: plane.d,
         area: g.area,
+        width,
         samples,
         min,
         max,
@@ -1053,9 +1069,54 @@ function hiddenFromRoom(
 }
 
 /**
+ * Whether both surfaces carry on close to the line along most of the stretch
+ * [from, to], only missing the junction itself.
+ */
+function surfacesContinue(
+  e: Pick<Edge, "a" | "b" | "point" | "dir">,
+  from: number,
+  to: number,
+): boolean {
+  const span = to - from;
+  if (span <= 0) return true;
+  const binSize = 0.1;
+  const bins = Math.max(1, Math.ceil(span / binSize));
+  const near2 = BRIDGE_NEARBY_M * BRIDGE_NEARBY_M;
+  const seen = (p: Patch) => {
+    const hit = new Uint8Array(bins);
+    const s = p.samples;
+    for (let k = 0; k < s.length; k += 3) {
+      const wx = s[k] - e.point.x;
+      const wy = s[k + 1] - e.point.y;
+      const wz = s[k + 2] - e.point.z;
+      const t = wx * e.dir.x + wy * e.dir.y + wz * e.dir.z;
+      if (t < from || t >= to) continue;
+      if (wx * wx + wy * wy + wz * wz - t * t > near2) continue;
+      hit[Math.min(bins - 1, Math.floor((t - from) / binSize))] = 1;
+    }
+    return hit;
+  };
+  const hitA = seen(e.a);
+  const hitB = seen(e.b);
+  let both = 0;
+  for (let i = 0; i < bins; i++) both += hitA[i] & hitB[i];
+  return both >= bins * BRIDGE_NEARBY_SHARE;
+}
+
+/** Whether a stretch of an edge's line is missing only from the scan. */
+function bridgeable(
+  e: Pick<Edge, "a" | "b" | "point" | "dir">,
+  from: number,
+  to: number,
+  grid: FacingGrid,
+): boolean {
+  return surfacesContinue(e, from, to) || hiddenFromRoom(e, from, to, grid);
+}
+
+/**
  * For every two surfaces at an angle, the line their planes cross on, and the
- * stretches of it that both surfaces actually reach, joined across gaps that
- * something in the room hid from the scanner.
+ * stretches of it that both surfaces actually reach, joined across gaps the
+ * scanner missed or that something in the room hid from it.
  */
 function findEdges(shell: Patch[], grid: FacingGrid): Edge[] {
   const edges: Edge[] = [];
@@ -1160,7 +1221,7 @@ function findEdges(shell: Patch[], grid: FacingGrid): Edge[] {
       }
       if (runStart >= 0) runs.push([runStart, lastHit]);
 
-      // Bigger gaps carry on where something in the room hid them.
+      // Bigger gaps carry on where the scan only missed the junction.
       const line = { a, b, point, dir };
       const joined: [number, number][] = [];
       for (const [k0, k1] of runs) {
@@ -1170,7 +1231,7 @@ function findEdges(shell: Patch[], grid: FacingGrid): Edge[] {
         if (
           prev &&
           t0 - prev[1] <= BRIDGE_MAX_M &&
-          hiddenFromRoom(line, prev[1], t0, grid)
+          bridgeable(line, prev[1], t0, grid)
         ) {
           prev[1] = t1;
         } else {
@@ -1193,8 +1254,8 @@ function findEdges(shell: Patch[], grid: FacingGrid): Edge[] {
  * Moves each edge end onto the corner where its two surfaces meet a third, so
  * edges meet crisply and measure corner to corner instead of to wherever the
  * scanned (rounded) surfaces happened to stop. An end that stops short of its
- * corner because something stands in front of it (a bin in the corner) is
- * carried on to the corner.
+ * corner because the scan missed the junction or something stands in front of
+ * it (a bin in the corner) is carried on to the corner.
  */
 function snapCorners(edges: Edge[], grid: FacingGrid) {
   const neighbours = new Map<Patch, Set<Patch>>();
@@ -1241,7 +1302,7 @@ function snapCorners(edges: Edge[], grid: FacingGrid) {
       }
       if (
         next !== null &&
-        hiddenFromRoom(e, Math.min(end, next), Math.max(end, next), grid)
+        bridgeable(e, Math.min(end, next), Math.max(end, next), grid)
       ) {
         return next;
       }
@@ -1254,6 +1315,79 @@ function snapCorners(edges: Edge[], grid: FacingGrid) {
       e.t1 = snap1;
     }
   }
+}
+
+/**
+ * Widest a scanned corner's rounding gets, as a strip of surface of its own.
+ */
+const ROUNDED_CORNER_MAX_WIDTH_M = 0.25;
+
+/**
+ * Room surfaces minus the strips a scan makes of rounded corners: narrow
+ * surfaces that meet two others which meet each other at an angle, and face
+ * partly the way each of those does, so they lie across the corner between
+ * them. The side of a recess is narrow too but faces across its wall, not
+ * along it, so it stays.
+ */
+function dropRoundedCorners(shell: Patch[], edges: Edge[]): Patch[] {
+  const partners = new Map<Patch, Patch[]>();
+  for (const e of edges) {
+    if (!partners.has(e.a)) partners.set(e.a, []);
+    if (!partners.has(e.b)) partners.set(e.b, []);
+    partners.get(e.a)!.push(e.b);
+    partners.get(e.b)!.push(e.a);
+  }
+  return shell.filter((p) => {
+    if (p.width >= ROUNDED_CORNER_MAX_WIDTH_M) return true;
+    const ps = partners.get(p) ?? [];
+    for (let i = 0; i < ps.length; i++) {
+      for (let j = i + 1; j < ps.length; j++) {
+        const a = ps[i];
+        const b = ps[j];
+        if (
+          p.n.dot(a.n) > 0.3 &&
+          p.n.dot(b.n) > 0.3 &&
+          Math.abs(a.n.dot(b.n)) < 0.7
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+}
+
+/**
+ * Keeps one line where several run side by side: a rounded corner can come
+ * out as two or three surfaces at in-between angles, each meeting its
+ * neighbours just centimeters apart. Longest first; a shorter edge goes when
+ * it runs along a kept one, within DOUBLED_EDGE_M of it all the way.
+ */
+const DOUBLED_EDGE_M = 0.1;
+function dropDoubledEdges(edges: Edge[]): Edge[] {
+  const sorted = [...edges].sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0));
+  const kept: Edge[] = [];
+  const parallelCos = Math.cos((10 * Math.PI) / 180);
+  const p = new THREE.Vector3();
+  const w = new THREE.Vector3();
+  const alongKept = (k: Edge, t: number, e: Edge) => {
+    p.copy(e.point).addScaledVector(e.dir, t);
+    w.subVectors(p, k.point);
+    const s = w.dot(k.dir);
+    if (s < k.t0 - DOUBLED_EDGE_M || s > k.t1 + DOUBLED_EDGE_M) return false;
+    return w.lengthSq() - s * s < DOUBLED_EDGE_M * DOUBLED_EDGE_M;
+  };
+  for (const e of sorted) {
+    const doubled = kept.some(
+      (k) =>
+        Math.abs(k.dir.dot(e.dir)) > parallelCos &&
+        alongKept(k, e.t0, e) &&
+        alongKept(k, (e.t0 + e.t1) / 2, e) &&
+        alongKept(k, e.t1, e),
+    );
+    if (!doubled) kept.push(e);
+  }
+  return kept;
 }
 
 /** Where three planes meet, if they do so at a usable angle. */
@@ -1294,7 +1428,6 @@ function toSegment(e: Edge, i: number): MeasureSegment {
     start,
     end,
     lengthM,
-    label: formatMetres(lengthM),
     outward,
   };
 }
@@ -1393,7 +1526,6 @@ function boxMeasurement(box: THREE.Box3): RoomMeasurement {
         start,
         end,
         lengthM,
-        label: formatMetres(lengthM),
         outward: start
           .clone()
           .add(end)
@@ -1555,10 +1687,6 @@ function keepLargestComponent(
   for (let i = 1; i < sizes.length; i++) if (sizes[i] > sizes[best]) best = i;
   for (let i = 0; i < src.length; i++) if (labels[i] === best + 1) out[i] = 1;
   return out;
-}
-
-function formatMetres(m: number): string {
-  return `${m.toFixed(1)} m`;
 }
 
 /* --- 3D Wireframe Overlay ------------------------------------------------- */

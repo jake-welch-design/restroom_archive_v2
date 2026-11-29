@@ -2354,7 +2354,7 @@ export function useThreeScene(
     viewToPx(segStartView, segStartPx, width, height);
     viewToPx(segEndView, segEndPx, width, height);
 
-    // Which way is outward on screen: project a point a few centimetres out.
+    // Which way is outward on screen: project a point a few centimeters out.
     segOutView
       .copy(outward)
       .transformDirection(currentModel.matrixWorld)

@@ -2,6 +2,8 @@
 import type * as THREE from "three";
 import type { RoomMeasurement } from "~/composables/roomMeasure";
 
+export type MeasureUnit = "metric" | "imperial";
+
 export interface ProjectedLabel {
   x: number;
   y: number;
@@ -14,6 +16,8 @@ export interface ProjectedLabel {
 const props = defineProps<{
   measurement: RoomMeasurement | null;
   visible: boolean;
+  /** Units for edge lengths and the floor area alike. */
+  unit: MeasureUnit;
   projectSegment: (
     start: THREE.Vector3,
     end: THREE.Vector3,
@@ -88,9 +92,32 @@ function labelStyle(id: string) {
   };
 }
 
+const METERS_PER_INCH = 0.0254;
+
+/** "2.4 m", or feet and whole inches: "7′ 11″", "6′", "7″". */
+function formatLength(meters: number): string {
+  if (props.unit === "metric") return `${meters.toFixed(1)} m`;
+  const totalInches = Math.round(meters / METERS_PER_INCH);
+  const feet = Math.floor(totalInches / 12);
+  const inches = totalInches % 12;
+  if (!feet) return `${inches}″`;
+  return inches ? `${feet}′ ${inches}″` : `${feet}′`;
+}
+
+const labels = computed(() => {
+  const out = new Map<string, string>();
+  for (const seg of props.measurement?.segments ?? []) {
+    out.set(seg.id, formatLength(seg.lengthM));
+  }
+  return out;
+});
+
 const areaText = computed(() => {
-  if (!props.measurement) return "";
-  return `${props.measurement.areaSqFt.toFixed(1)} sq ft`;
+  const m = props.measurement;
+  if (!m) return "";
+  return props.unit === "metric"
+    ? `${m.areaM2.toFixed(1)} m²`
+    : `${m.areaSqFt.toFixed(1)} sq ft`;
 });
 </script>
 
@@ -103,7 +130,7 @@ const areaText = computed(() => {
       :class="seg.kind"
       :style="labelStyle(seg.id)"
     >
-      {{ seg.label }}
+      {{ labels.get(seg.id) }}
     </span>
 
     <div class="measure-area" aria-live="polite">
