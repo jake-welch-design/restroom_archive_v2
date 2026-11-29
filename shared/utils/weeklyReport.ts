@@ -598,6 +598,7 @@ function shell(o: {
 <meta name="supported-color-schemes" content="light dark">
 <title>${escapeHtml(o.title)}</title>
 <style>
+  :root { color-scheme: light dark; supported-color-schemes: light dark; }
   body { margin:0; padding:0; }
   a { color:${INK}; }
   @media (max-width: 620px) {
@@ -615,9 +616,12 @@ function shell(o: {
     .body div, .body p, .body a, .body td, .ink { color:#ffffff !important; }
     .chip { color:#ffffff !important; border-color:#ffffff !important; }
     .muted, .body .muted { color:#999999 !important; }
-    .rule { background:#ffffff !important; }
-    .btn { background:#ffffff !important; background-color:#ffffff !important; }
-    .body a.btn-text { color:#000000 !important; background:#ffffff !important; background-color:#ffffff !important; }
+    /* #fffffe, not #ffffff: Apple Mail drops a pure-white background inside
+       this block (email-bugs #65) while still applying the text colours,
+       which left black labels on black buttons and invisible rules. */
+    .rule { background:#fffffe !important; }
+    .btn { background:#fffffe !important; background-color:#fffffe !important; }
+    .body a.btn-text { color:#000000 !important; background:#fffffe !important; background-color:#fffffe !important; }
     .surface { background:#1a1a1a !important; }
   }
 </style>
