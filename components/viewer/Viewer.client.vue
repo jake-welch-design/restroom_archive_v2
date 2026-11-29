@@ -1197,7 +1197,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
       </div>
     </div>
 
-    <!-- The crop tool's note, in the annotation hint's place and style. The
+    <!-- The crop tool's note, pinned along the top in the toast's style. The
     warning is here because there is no panel left to put it in, and it is the
     one thing worth knowing before the next press saves. -->
     <div v-if="cropEditing" class="crosshair-hint crop-note">
@@ -1229,13 +1229,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
       </span>
     </div>
 
-    <div v-if="createMode && !pendingPoint" class="crosshair-hint">
-      Click to place an annotation
-    </div>
-
-    <!-- Tool toasts sit in the middle of the scan, apart from the hints along
-    the top, so a toggle's message never covers the hint for the tool. -->
+    <!-- Toasts sit in the middle of the scan. The annotation prompt shares the
+    spot, and steps aside while a toast is up so the two never overlap. -->
     <div class="viewport-toast-wrap">
+      <div
+        v-if="createMode && !pendingPoint && !toastMessage"
+        class="viewport-toast"
+      >
+        Click to place an annotation
+      </div>
       <Transition name="toast">
         <div v-if="toastMessage" class="viewport-toast">{{ toastMessage }}</div>
       </Transition>
