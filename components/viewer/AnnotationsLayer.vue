@@ -358,6 +358,15 @@ const activePos = computed(() =>
   display: block;
 }
 
+/* The bubble and compose card stay light in every theme. They use literal
+   colours, but dark mode's `color-scheme: dark` on <html> would still repaint
+   their native controls (textarea, buttons) dark inside the white card. */
+.chat-bubble,
+.compose-popup {
+  color-scheme: light;
+  color: #000;
+}
+
 .chat-bubble {
   position: absolute;
   background: #fff;
@@ -476,6 +485,8 @@ const activePos = computed(() =>
   font-family: Arial, Helvetica, sans-serif;
 }
 .compose-textarea {
+  background: #fff;
+  color: #000;
   border: 1px solid #ccc;
   padding: 5px 6px;
   font: inherit;
@@ -507,6 +518,7 @@ const activePos = computed(() =>
 }
 .compose-cancel {
   background: transparent;
+  color: #000;
   border: 1px solid #ccc;
   padding: 5px 10px;
   font: inherit;
