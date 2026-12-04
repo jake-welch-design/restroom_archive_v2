@@ -112,12 +112,11 @@ const labels = computed(() => {
   return out;
 });
 
-const areaText = computed(() => {
+/** The floor area's number; its unit is written in the template. */
+const areaValue = computed(() => {
   const m = props.measurement;
   if (!m) return "";
-  return props.unit === "metric"
-    ? `${m.areaM2.toFixed(1)} m²`
-    : `${m.areaSqFt.toFixed(1)} sq ft`;
+  return (props.unit === "metric" ? m.areaM2 : m.areaSqFt).toFixed(1);
 });
 </script>
 
@@ -133,8 +132,20 @@ const areaText = computed(() => {
       {{ labels.get(seg.id) }}
     </span>
 
+    <!-- Phones write square feet as "ft²": beside the menu button the area
+    shares the bottom row with the catalog's previous/random/next buttons
+    whenever the sheet is closed, and "sq ft" ran into them on narrow screens.
+    -->
     <div class="measure-area" aria-live="polite">
-      {{ areaText }}
+      <!-- One box, so the flex centring on phones can't collapse the space. -->
+      <span>
+        {{ areaValue }}
+        <template v-if="unit === 'metric'">m²</template>
+        <template v-else>
+          <span class="unit-long">sq ft</span
+          ><span class="unit-short">ft²</span>
+        </template>
+      </span>
     </div>
   </div>
 </template>
@@ -162,6 +173,10 @@ const areaText = computed(() => {
     0 1px 3px rgba(0, 0, 0, 0.7);
 }
 
+.unit-short {
+  display: none;
+}
+
 .measure-area {
   position: absolute;
   bottom: 0.75rem;
@@ -178,8 +193,29 @@ const areaText = computed(() => {
   .measure-label {
     font-size: 10px;
   }
+  /* Beside the viewer's menu button in the bottom-right corner, level with it
+  and one control-row gap to its left; the bottom-left corner is left free. The
+  column the menu opens rises above the button, so the only neighbour is the
+  catalog's bottom row when the sheet is closed (hence "ft²", above). The
+  button's size is rebuilt from the pill metrics the layout publishes, as the
+  button itself does. */
   .measure-area {
+    --menu-btn: calc(
+      var(--ctrl-btn-size, 26px) + 2 * var(--ctrl-group-pad-y, 4px) + 2 *
+        var(--ctrl-group-border, 1px)
+    );
+    left: auto;
+    right: calc(0.75rem + var(--menu-btn) + 8px);
+    height: var(--menu-btn);
+    display: flex;
+    align-items: center;
     font-size: 12px;
+  }
+  .unit-long {
+    display: none;
+  }
+  .unit-short {
+    display: inline;
   }
 }
 </style>

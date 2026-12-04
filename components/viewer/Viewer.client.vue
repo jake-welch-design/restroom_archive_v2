@@ -66,6 +66,7 @@ const {
   resetCropBox,
   setCropMode,
   setCropTool,
+  turnQuarter,
   confirmCropRound,
   discardCropRound,
   cropHasChanges,
@@ -261,6 +262,11 @@ function toggleRotateTool() {
   if (next === "rotate") showToast("Rotate to level");
   else if (boxReset) showToast("Box reset to fit the new level", 2500);
   else showToast("Resize box");
+}
+
+function onTurnQuarter() {
+  turnQuarter();
+  showToast("Turned 90°");
 }
 
 /** The note's reading of a ring drag: signed degrees, one decimal. */
@@ -720,6 +726,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
               v-if="canCrop && cropEditing"
               class="ctrl-group crop-rotate-group"
             >
+              <!-- While the rings are up the pill stretches out to hold a
+              quarter turn about the vertical, as the measure pill holds its
+              unit switch: the turn most scans need, and fiddly to drag. -->
+              <Transition name="unit-grow">
+                <button
+                  v-if="cropTool === 'rotate'"
+                  class="ctrl-btn ctrl-unit"
+                  title="Turn 90° about the vertical"
+                  aria-label="Turn 90 degrees about the vertical"
+                  @click="onTurnQuarter"
+                >
+                  90°
+                </button>
+              </Transition>
               <!-- Switches the scene between the box and the rotation rings,
               and stays lit while the rings are up. -->
               <button
@@ -1197,46 +1217,49 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
       </div>
     </div>
 
-    <!-- The crop tool's note, pinned along the top in the toast's style. The
-    warning is here because there is no panel left to put it in, and it is the
-    one thing worth knowing before the next press saves. -->
-    <div v-if="cropEditing" class="crosshair-hint crop-note">
-      {{
-        cropSaving ? "Saving" : cropTool === "rotate" ? "Rotating" : "Cropping"
-      }}
-      <span
-        v-if="
-          !cropSaving && cropTool === 'box' && cropConfirmed.removals.length
-        "
-      >
-        · {{ cropConfirmed.removals.length }} removed
-      </span>
-      <span v-if="!cropSaving && rotateReading" class="crop-note-reading">
-        · {{ rotateReading }}
-      </span>
-      <span
-        v-else-if="!cropSaving && cropTool === 'box' && cropEmptiesScan"
-        class="crop-note-warn"
-      >
-        · covers the whole scan
-      </span>
-      <span
-        v-else-if="!cropSaving && cropTool === 'box' && strandedCount"
-        class="crop-note-warn"
-      >
-        · {{ strandedCount }}
-        {{ strandedCount === 1 ? "annotation" : "annotations" }} affected
-      </span>
-    </div>
-
-    <!-- Toasts sit in the middle of the scan. The annotation prompt shares the
-    spot, and steps aside while a toast is up so the two never overlap. -->
+    <!-- Toasts sit in the middle of the scan. The annotation prompt and the
+    crop tool's note share the spot, and step aside while a toast is up so the
+    two never overlap. The note carries the crop warning because there is no
+    panel left to put it in, and it is the one thing worth knowing before the
+    next press saves. -->
     <div class="viewport-toast-wrap">
       <div
         v-if="createMode && !pendingPoint && !toastMessage"
         class="viewport-toast"
       >
         Click to place an annotation
+      </div>
+      <div v-if="cropEditing && !toastMessage" class="viewport-toast">
+        {{
+          cropSaving
+            ? "Saving"
+            : cropTool === "rotate"
+              ? "Rotating"
+              : "Cropping"
+        }}
+        <span
+          v-if="
+            !cropSaving && cropTool === 'box' && cropConfirmed.removals.length
+          "
+        >
+          · {{ cropConfirmed.removals.length }} removed
+        </span>
+        <span v-if="!cropSaving && rotateReading" class="crop-note-reading">
+          · {{ rotateReading }}
+        </span>
+        <span
+          v-else-if="!cropSaving && cropTool === 'box' && cropEmptiesScan"
+          class="crop-note-warn"
+        >
+          · covers the whole scan
+        </span>
+        <span
+          v-else-if="!cropSaving && cropTool === 'box' && strandedCount"
+          class="crop-note-warn"
+        >
+          · {{ strandedCount }}
+          {{ strandedCount === 1 ? "annotation" : "annotations" }} affected
+        </span>
       </div>
       <Transition name="toast">
         <div v-if="toastMessage" class="viewport-toast">{{ toastMessage }}</div>
@@ -1646,7 +1669,7 @@ canvas {
 .status.error {
   color: #ff6b6b;
 }
-/* Same outlined treatment as .crosshair-hint. */
+/* Same outlined treatment as .viewport-toast. */
 .rate-limited {
   background: none;
   color: #fff;
@@ -1654,22 +1677,6 @@ canvas {
   font-size: 12px;
   padding: 6px 12px;
   border-radius: 3px;
-}
-.crosshair-hint {
-  position: absolute;
-  top: 0.75rem;
-  left: 50%;
-  transform: translateX(-50%);
-  background: none;
-  color: #fff;
-  border: 1px solid #fff;
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 3px;
-  font-family: Arial, Helvetica, sans-serif;
-  white-space: nowrap;
-  pointer-events: none;
-  z-index: 3;
 }
 .viewport-toast-wrap {
   position: absolute;
@@ -1762,7 +1769,8 @@ canvas {
   button below, and the pill as wide as the round buttons around it (the
   desktop padding, turned on its side). */
   .annotation-group,
-  .measure-group {
+  .measure-group,
+  .crop-rotate-group {
     flex-direction: column;
     padding: 5px var(--ctrl-group-pad-y, 4px);
     gap: 6px;
@@ -1803,10 +1811,6 @@ canvas {
   .overlay-right:not(.open) .ctrl-group {
     transform: translateY(calc((var(--reach, 0) + 1) * 14px)) scale(0.85);
     transform-origin: bottom right;
-  }
-
-  .crosshair-hint {
-    top: 2.75rem;
   }
   /* Centred on what the sheet leaves visible: when it is dragged past its
   resting height it slides over the viewer's top (`--sheet-cover-frac`, from

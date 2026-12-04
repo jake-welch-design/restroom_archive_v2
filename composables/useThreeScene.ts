@@ -1685,6 +1685,21 @@ export function useThreeScene(
   }
 
   /**
+   * Turns the scan a quarter turn about the vertical, the turn scans most often
+   * come in needing. The same edit as dragging the Y ring through 90°, so it
+   * goes into the draft rotation like one and coming back to the box fits it
+   * to the result.
+   */
+  function turnQuarter() {
+    if (!gizmo || !cropReady.value || cropTool.value !== "rotate") return;
+    draftRotation.premultiply(
+      new THREE.Quaternion().setFromAxisAngle(AXES.y, Math.PI / 2),
+    );
+    applyLevel(draftRotation, draftPivot);
+    rotationAtDragStart.copy(draftRotation);
+  }
+
+  /**
    * Switches which side of the box survives, finishing the round on the side
    * being left.
    *
@@ -2595,6 +2610,7 @@ export function useThreeScene(
     resetCropBox,
     setCropMode,
     setCropTool,
+    turnQuarter,
     confirmCropRound,
     discardCropRound,
     cropHasChanges,
