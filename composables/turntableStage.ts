@@ -108,6 +108,20 @@ export interface StudioFrame {
   caption: StudioCaption | null;
 }
 
+/**
+ * One restroom's departure from a batch's framing: which way it faces at the
+ * start, and a zoom on top of the batch's, since scans range from a cubicle to
+ * a hall. Set in the studio and kept in localStorage under
+ * STUDIO_ADJUSTMENTS_KEY; the Weekly Report's Instagram carousel reads them
+ * too, so a room framed once is framed the same everywhere.
+ */
+export interface StudioAdjustment {
+  startAngle: number;
+  zoom: number;
+}
+
+export const STUDIO_ADJUSTMENTS_KEY = "studio:adjustments";
+
 /** The rate the scan route answers a burst with; the exporter waits it out. */
 export class RateLimitedError extends Error {
   constructor() {
@@ -149,6 +163,9 @@ const CAPTION_BOTTOM = 10;
 /** As far in from each edge as `.bottom-nav-info`'s phone max-width allows. */
 const CAPTION_INSET = 40;
 const GRADIENT_HEIGHT = 150;
+
+/** How much downloaded scan data a stage keeps to open again; see fetchScan. */
+const SCAN_CACHE_BYTES = 400_000_000;
 
 export function createTurntableStage(output: HTMLCanvasElement) {
   const glCanvas = document.createElement("canvas");
@@ -198,11 +215,37 @@ export function createTurntableStage(output: HTMLCanvasElement) {
     cacheKey: () => `${keepActive ? 1 : 0}:${removals.length}`,
   };
 
+  /**
+   * Scans already downloaded, newest last, so opening one again costs a parse
+   * rather than a request. The Weekly Report's reel cuts between the same few
+   * rooms a dozen times, which would otherwise spend the scan route's burst
+   * allowance (100 per five minutes) on repeats. Bounded by size: scans run to
+   * tens of megabytes each.
+   */
+  const scanCache = new Map<string, ArrayBuffer>();
+  let scanCacheBytes = 0;
+
   async function fetchScan(url: string, signal?: AbortSignal) {
+    const cached = scanCache.get(url);
+    if (cached) {
+      scanCache.delete(url);
+      scanCache.set(url, cached);
+      return cached;
+    }
     const res = await fetch(url, { signal });
     if (res.status === 429) throw new RateLimitedError();
     if (!res.ok) throw new Error(`Scan request failed (${res.status})`);
-    return res.arrayBuffer();
+    const data = await res.arrayBuffer();
+    // Parsing never detaches the buffer: the Draco extension hands the decoder
+    // a copied slice, so a cached scan can be parsed again.
+    scanCache.set(url, data);
+    scanCacheBytes += data.byteLength;
+    for (const [key, old] of scanCache) {
+      if (scanCacheBytes <= SCAN_CACHE_BYTES || scanCache.size <= 1) break;
+      scanCache.delete(key);
+      scanCacheBytes -= old.byteLength;
+    }
+    return data;
   }
 
   /**
@@ -399,6 +442,8 @@ export function createTurntableStage(output: HTMLCanvasElement) {
   function dispose() {
     loadId++;
     unload();
+    scanCache.clear();
+    scanCacheBytes = 0;
     renderer.dispose();
   }
 

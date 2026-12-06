@@ -134,3 +134,45 @@ export async function compressForEmail(
   if (!out || out.size >= file.size) return original;
   return { file: out, originalBytes: file.size, changed: true };
 }
+
+/**
+ * The Instagram carousel's square side (composables/weeklyCarousel.ts). A
+ * submission's upload is kept at this size too, alongside the email's copy,
+ * since the email's 520 would look soft blown up to a full phone screen.
+ */
+const INSTAGRAM_SIDE = 1080;
+
+/**
+ * A copy of an uploaded submission image for the Instagram carousel: a JPEG
+ * whose shorter side is 1080 (never enlarged), for the carousel to crop to a
+ * square. A GIF gives its first frame. Null when the browser can't read it.
+ */
+export async function compressForInstagram(file: File): Promise<File | null> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+  const scale = Math.min(
+    1,
+    INSTAGRAM_SIDE / Math.min(bitmap.width, bitmap.height),
+  );
+  const width = Math.round(bitmap.width * scale);
+  const height = Math.round(bitmap.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, "image/jpeg", 0.92),
+  );
+  return blob
+    ? new File([blob], renamed(file, "-instagram.jpg"), { type: "image/jpeg" })
+    : null;
+}

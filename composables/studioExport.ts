@@ -75,20 +75,25 @@ export interface TurntableVideo {
 }
 
 /**
- * Starts an MP4 at `frame`'s size. The stage should already hold the first
- * scan to be added.
+ * An MP4 of whatever is on a canvas, a frame at a time: the turntable writer
+ * below, and the Weekly Report's Instagram carousel, which draws a card over
+ * the stage and so needs a canvas of its own for each video.
  */
-export async function openTurntableVideo(
-  stage: TurntableStage,
+export interface CanvasVideo {
+  /** Encodes the canvas as it stands as the next frame, at STUDIO_FPS. */
+  addFrame(): Promise<void>;
+  finish(): Promise<Blob>;
+  cancel(): Promise<void>;
+}
+
+/**
+ * Starts an MP4 of `canvas`, which must already be at the output size: the
+ * encoder takes its dimensions from the first frame.
+ */
+export async function openCanvasVideo(
   canvas: HTMLCanvasElement,
-  frame: StudioFrame,
-): Promise<TurntableVideo> {
+): Promise<CanvasVideo> {
   const step = 1 / STUDIO_FPS;
-
-  // The canvas has to be at the output size before the source is built, since
-  // the encoder takes its dimensions from the first frame.
-  stage.render(frame, 0);
-
   const output = new Output({
     format: new Mp4OutputFormat({ fastStart: "in-memory" }),
     target: new BufferTarget(),
@@ -101,8 +106,38 @@ export async function openTurntableVideo(
   output.addVideoTrack(source, { frameRate: STUDIO_FPS });
   await output.start();
 
-  /** Frames written so far, so the next turn's timestamps carry on from them. */
   let written = 0;
+  return {
+    async addFrame() {
+      // Awaited for backpressure: the encoder runs behind the renderer, and
+      // without the wait every frame would queue at once.
+      await source.add(written * step, step);
+      written++;
+    },
+    async finish() {
+      await output.finalize();
+      const buffer = (output.target as BufferTarget).buffer;
+      if (!buffer) throw new Error("The encoder produced no file.");
+      return new Blob([buffer], { type: "video/mp4" });
+    },
+    async cancel() {
+      await output.cancel().catch(() => {});
+    },
+  };
+}
+
+/**
+ * Starts an MP4 at `frame`'s size. The stage should already hold the first
+ * scan to be added.
+ */
+export async function openTurntableVideo(
+  stage: TurntableStage,
+  canvas: HTMLCanvasElement,
+  frame: StudioFrame,
+): Promise<TurntableVideo> {
+  // The canvas has to be at the output size before the video is opened.
+  stage.render(frame, 0);
+  const video = await openCanvasVideo(canvas);
 
   return {
     async addTurn(frame, options) {
@@ -117,24 +152,13 @@ export async function openTurntableVideo(
         if (options.signal?.aborted)
           throw new DOMException("Aborted", "AbortError");
         stage.render(frame, from + (span * i) / frames);
-        // Awaited for backpressure: the encoder runs behind the renderer, and
-        // without the wait every frame would queue at once.
-        await source.add((written + i) * step, step);
+        await video.addFrame();
         options.onProgress?.((i + 1) / frames);
       }
-      written += frames;
     },
 
-    async finish() {
-      await output.finalize();
-      const buffer = (output.target as BufferTarget).buffer;
-      if (!buffer) throw new Error("The encoder produced no file.");
-      return new Blob([buffer], { type: "video/mp4" });
-    },
-
-    async cancel() {
-      await output.cancel().catch(() => {});
-    },
+    finish: () => video.finish(),
+    cancel: () => video.cancel(),
   };
 }
 
@@ -286,6 +310,11 @@ export interface StudioSink {
   save(name: string, blob: Blob): Promise<void>;
   /** Shown beside the export button, so it is clear where files are landing. */
   label: string;
+  /**
+   * A folder inside this one, made if it isn't there. Only a picked folder
+   * has one: the downloads bar has no folders.
+   */
+  within?(name: string): Promise<StudioSink>;
 }
 
 type DirectoryPicker = (options?: {
@@ -298,22 +327,31 @@ export function canPickFolder(): boolean {
   return typeof window !== "undefined" && "showDirectoryPicker" in window;
 }
 
-export async function pickFolderSink(): Promise<StudioSink> {
+/**
+ * Asks for a folder to save into. `id` makes the picker reopen where it was
+ * last pointed; each tool that saves files keeps its own.
+ */
+export async function pickFolderSink(
+  id = "restroom-studio",
+): Promise<StudioSink> {
   const picker = (window as unknown as { showDirectoryPicker: DirectoryPicker })
     .showDirectoryPicker;
-  // `id` makes the picker reopen where it was last pointed.
-  const dir = await picker({
-    id: "restroom-studio",
-    mode: "readwrite",
-    startIn: "videos",
-  });
+  const dir = await picker({ id, mode: "readwrite", startIn: "videos" });
+  return folderSink(dir, dir.name);
+}
+
+function folderSink(dir: FileSystemDirectoryHandle, label: string): StudioSink {
   return {
-    label: dir.name,
+    label,
     async save(name, blob) {
       const handle = await dir.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
+    },
+    async within(name) {
+      const inner = await dir.getDirectoryHandle(name, { create: true });
+      return folderSink(inner, `${label}/${name}`);
     },
   };
 }

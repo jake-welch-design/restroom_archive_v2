@@ -16,6 +16,7 @@ import type { RestroomSummary } from "~/types/restroom";
 import { apiErrorMessage } from "~~/shared/utils/apiError";
 import {
   compressForEmail,
+  compressForInstagram,
   type EmailImageSlot,
 } from "~/composables/emailImage";
 import { formatDayMonthYear } from "~~/shared/utils/formatDate";
@@ -85,6 +86,12 @@ interface Draft {
   /** The subject follows the week until it is edited by hand. */
   subjectAuto: boolean;
   campaignId: string | null;
+  /**
+   * Full-size copies of the submissions' uploaded images, by slug, for the
+   * Instagram carousel. Kept on the draft rather than the issue: the email
+   * never shows them, so they stay out of what is sent and archived.
+   */
+  instagramImages: Record<string, string>;
 }
 
 const DRAFT_KEY = "weeklyReport:draft";
@@ -109,6 +116,7 @@ function freshDraft(): Draft {
     },
     subjectAuto: true,
     campaignId: null,
+    instagramImages: {},
   };
 }
 
@@ -147,6 +155,8 @@ onMounted(() => {
           week: all.week,
         };
       }
+      // Drafts from before the Instagram carousel.
+      saved.instagramImages ??= {};
       draft.value = saved;
     }
   } catch {
@@ -235,7 +245,13 @@ async function uploadPicked(
   e: Event,
   slot: EmailImageSlot,
   budget: number,
-): Promise<{ url: string | null; note: string } | null> {
+  /** Also upload a full-size copy for the Instagram carousel. */
+  instagram = false,
+): Promise<{
+  url: string | null;
+  note: string;
+  instagramUrl?: string | null;
+} | null> {
   const input = e.target as HTMLInputElement;
   const picked = input.files?.[0];
   input.value = "";
@@ -260,13 +276,33 @@ async function uploadPicked(
     const shown = changed
       ? `${size(originalBytes)} → ${size(res.bytes)}`
       : size(res.bytes);
-    return {
-      url: res.url,
-      note:
-        res.bytes > budget
-          ? `${shown}: over the ${size(budget)} that keeps an email quick to load.`
-          : `${shown}.`,
-    };
+    let note =
+      res.bytes > budget
+        ? `${shown}: over the ${size(budget)} that keeps an email quick to load.`
+        : `${shown}.`;
+    let instagramUrl: string | null | undefined;
+    if (instagram) {
+      // Best effort: the email's copy is what matters for sending, so a
+      // failure here only says so. The carousel falls back to a scan frame.
+      instagramUrl = null;
+      try {
+        const full = await compressForInstagram(picked);
+        if (full) {
+          const ig = new FormData();
+          ig.append("file", full);
+          instagramUrl = (
+            await $fetch<{ url: string }>("/api/admin/newsletter/media", {
+              method: "POST",
+              body: ig,
+            })
+          ).url;
+        }
+      } catch {
+        // Reported below.
+      }
+      if (!instagramUrl) note += " The Instagram copy didn't upload.";
+    }
+    return { url: res.url, note, instagramUrl };
   } catch (err) {
     return { url: null, note: apiErrorMessage(err, "The upload failed.") };
   }
@@ -350,11 +386,17 @@ const submissionNotes = ref<Record<string, string>>({});
 
 async function uploadSubmission(slug: string, e: Event) {
   uploadingSlug.value = slug;
-  const res = await uploadPicked(e, "tile", 300_000);
+  const res = await uploadPicked(e, "tile", 300_000, true);
   uploadingSlug.value = null;
   if (!res) return;
   const entry = draft.value.issue.submissions.find((s) => s.slug === slug);
-  if (res.url && entry) entry.imageUrl = res.url;
+  if (res.url && entry) {
+    entry.imageUrl = res.url;
+    const { [slug]: _old, ...others } = draft.value.instagramImages;
+    draft.value.instagramImages = res.instagramUrl
+      ? { ...others, [slug]: res.instagramUrl }
+      : others;
+  }
   submissionNotes.value = { ...submissionNotes.value, [slug]: res.note };
 }
 
@@ -363,6 +405,8 @@ function useSubmissionThumbnail(slug: string) {
   if (entry) entry.imageUrl = submissionThumb(slug);
   const { [slug]: _gone, ...rest } = submissionNotes.value;
   submissionNotes.value = rest;
+  const { [slug]: _full, ...images } = draft.value.instagramImages;
+  draft.value.instagramImages = images;
 }
 
 /* --- Updates ---------------------------------------------------------------- */
@@ -419,6 +463,22 @@ watch(
 /* --- Preview ---------------------------------------------------------------- */
 
 const previewWidth = ref<600 | 375>(600);
+/** The email, or the issue as an Instagram carousel. */
+const previewKind = ref<"email" | "instagram">("email");
+
+/**
+ * The carousel's Stats card shows the totals whether or not the email does:
+ * the issue's own when it has them, so the two agree, or worked out fresh.
+ */
+const carouselTotals = computed(
+  () =>
+    issue.value.stats?.totals ??
+    computeReportStats(
+      entries.value,
+      issue.value.weekStart,
+      issue.value.weekEnd,
+    ).totals,
+);
 const origin = ref("https://restroomarchive.com");
 onMounted(() => (origin.value = window.location.origin));
 
@@ -895,7 +955,8 @@ async function addToArchive() {
               <span class="settings-note"
                 >In the order they appear. Use square images: any other shape
                 throws the grid out of line. Uploads are shrunk to 520 wide
-                (GIFs to 260).</span
+                (GIFs to 260), and a 1080 copy is kept for the Instagram
+                carousel.</span
               >
             </div>
           </section>
@@ -950,7 +1011,34 @@ async function addToArchive() {
 
     <main v-if="isAdmin" class="nl-stage">
       <div class="nl-stage-bar">
-        <div class="nl-seg" role="radiogroup" aria-label="Preview width">
+        <div class="nl-seg" role="radiogroup" aria-label="Preview">
+          <button
+            type="button"
+            role="radio"
+            class="nl-seg-btn"
+            :class="{ active: previewKind === 'email' }"
+            :aria-checked="previewKind === 'email'"
+            @click="previewKind = 'email'"
+          >
+            Email
+          </button>
+          <button
+            type="button"
+            role="radio"
+            class="nl-seg-btn"
+            :class="{ active: previewKind === 'instagram' }"
+            :aria-checked="previewKind === 'instagram'"
+            @click="previewKind = 'instagram'"
+          >
+            Instagram
+          </button>
+        </div>
+        <div
+          v-if="previewKind === 'email'"
+          class="nl-seg"
+          role="radiogroup"
+          aria-label="Preview width"
+        >
           <button
             type="button"
             role="radio"
@@ -972,11 +1060,21 @@ async function addToArchive() {
             Mobile
           </button>
         </div>
-        <span class="nl-size" :class="{ warn: sizeKb > 90 }"
+        <span
+          v-if="previewKind === 'email'"
+          class="nl-size"
+          :class="{ warn: sizeKb > 90 }"
           >{{ sizeKb }} KB of Gmail's 102 KB</span
         >
       </div>
-      <div class="nl-stage-scroll thin-scroll">
+      <WeeklyReportInstagram
+        v-if="previewKind === 'instagram'"
+        :issue="draft.issue"
+        :entries="bySlug"
+        :images="draft.instagramImages"
+        :totals="carouselTotals"
+      />
+      <div v-else class="nl-stage-scroll thin-scroll">
         <iframe
           class="nl-preview"
           title="Email preview"
@@ -1157,7 +1255,6 @@ async function addToArchive() {
 .nl-stage-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 12px 20px;
   font-size: 12px;
@@ -1181,6 +1278,7 @@ async function addToArchive() {
 }
 
 .nl-size {
+  margin-left: auto;
   color: #666;
 }
 .nl-size.warn {

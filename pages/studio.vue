@@ -20,9 +20,11 @@ import type { SortOption } from "~/components/account/admin/AdminListControls.vu
 import {
   RateLimitedError,
   STUDIO_ASPECTS,
+  STUDIO_ADJUSTMENTS_KEY,
   STUDIO_RATIOS,
   STUDIO_VIEWS,
   createTurntableStage,
+  type StudioAdjustment,
   type StudioAspect,
   type StudioFrame,
   type StudioOrientation,
@@ -124,14 +126,8 @@ const STUDIO_OUTPUTS: { id: StudioOutput; label: string }[] = [
   { id: "video", label: "One video" },
 ];
 
-/**
- * One entry's departure from the batch: which way it faces at the start, and
- * a zoom on top of the batch's, since scans range from a cubicle to a hall.
- */
-interface Adjustment {
-  startAngle: number;
-  zoom: number;
-}
+/** See StudioAdjustment. */
+type Adjustment = StudioAdjustment;
 
 const DEFAULT_SETTINGS: StudioSettings = {
   orientation: "portrait",
@@ -150,7 +146,7 @@ const DEFAULT_SETTINGS: StudioSettings = {
 };
 
 const SETTINGS_KEY = "studio:settings";
-const ADJUSTMENTS_KEY = "studio:adjustments";
+const ADJUSTMENTS_KEY = STUDIO_ADJUSTMENTS_KEY;
 
 const settings = ref<StudioSettings>({ ...DEFAULT_SETTINGS });
 const adjustments = ref<Record<string, Adjustment>>({});
